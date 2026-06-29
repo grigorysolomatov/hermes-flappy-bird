@@ -1,0 +1,573 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+<meta name="theme-color" content="#ffd23f" />
+<title>🍌 Banana Flap</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body {
+    height: 100%;
+    overflow: hidden;
+    font-family: 'Trebuchet MS', 'Segoe UI', system-ui, sans-serif;
+    background: #2e7d32;
+    touch-action: manipulation;
+    user-select: none;
+    -webkit-user-select: none;
+  }
+  #wrap {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background: radial-gradient(circle at 50% 20%, #fff3b0 0%, #ffd23f 45%, #f7a73f 100%);
+  }
+  canvas {
+    display: block;
+    touch-action: none;
+    background: transparent;
+    box-shadow: 0 10px 40px rgba(0,0,0,0.25);
+  }
+  /* Overlay UI */
+  #ui {
+    position: fixed;
+    inset: 0;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    text-align: center;
+    pointer-events: none;
+    z-index: 5;
+  }
+  .panel {
+    pointer-events: auto;
+    background: rgba(255, 248, 220, 0.92);
+    border: 4px solid #c97f1a;
+    border-radius: 22px;
+    padding: 26px 30px;
+    max-width: 86vw;
+    box-shadow: 0 8px 0 #a5650f, 0 16px 30px rgba(0,0,0,0.3);
+    animation: pop 0.35s cubic-bezier(.2,1.4,.5,1);
+  }
+  @keyframes pop { from { transform: scale(.6); opacity: 0; } to { transform: scale(1); opacity: 1; } }
+  h1 {
+    font-size: clamp(30px, 9vw, 56px);
+    color: #6b3e00;
+    text-shadow: 2px 2px 0 #ffe680;
+    letter-spacing: 1px;
+    line-height: 1.05;
+  }
+  .sub { color: #8a5a12; font-size: clamp(15px, 4.4vw, 20px); margin-top: 10px; font-weight: bold; }
+  .hint { color: #9a6a22; font-size: clamp(13px, 3.8vw, 16px); margin-top: 16px; }
+  .big-score { font-size: clamp(44px, 14vw, 80px); color: #6b3e00; text-shadow: 2px 2px 0 #ffe680; }
+  .best { color: #8a5a12; font-size: clamp(15px, 4.4vw, 20px); font-weight: bold; margin-top: 6px; }
+  button {
+    pointer-events: auto;
+    margin-top: 20px;
+    font-family: inherit;
+    font-size: clamp(18px, 5.5vw, 24px);
+    font-weight: bold;
+    color: #fff;
+    background: linear-gradient(#ffb02e, #f08a00);
+    border: 3px solid #b56400;
+    border-radius: 16px;
+    padding: 14px 34px;
+    box-shadow: 0 6px 0 #9a5300;
+    cursor: pointer;
+    transition: transform .06s, box-shadow .06s;
+  }
+  button:active { transform: translateY(4px); box-shadow: 0 2px 0 #9a5300; }
+  .hidden { display: none !important; }
+  /* Live score during play */
+  #liveScore {
+    position: fixed;
+    top: env(safe-area-inset-top, 14px);
+    left: 0; right: 0;
+    margin-top: 14px;
+    text-align: center;
+    font-size: clamp(40px, 12vw, 70px);
+    font-weight: bold;
+    color: #fff;
+    text-shadow: 0 3px 0 #b56400, 0 0 14px rgba(0,0,0,0.25);
+    z-index: 4;
+    pointer-events: none;
+    transition: opacity .2s;
+  }
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game"></canvas>
+</div>
+
+<div id="liveScore" class="hidden">0</div>
+
+<div id="ui">
+  <!-- Start screen -->
+  <div class="panel" id="startPanel">
+    <h1>🍌 Banana Flap</h1>
+    <div class="sub">Help the banana fly through the jungle!</div>
+    <div class="hint">👆 Tap / click / press Space to flap</div>
+    <button id="startBtn">PLAY 🍌</button>
+  </div>
+
+  <!-- Game over screen -->
+  <div class="panel hidden" id="overPanel">
+    <h1>Splat! 🐵</h1>
+    <div class="big-score" id="finalScore">0</div>
+    <div class="best" id="bestScore">Best: 0</div>
+    <button id="retryBtn">TRY AGAIN 🍌</button>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+
+  const canvas = document.getElementById("game");
+  const ctx = canvas.getContext("2d");
+
+  const startPanel = document.getElementById("startPanel");
+  const overPanel  = document.getElementById("overPanel");
+  const startBtn   = document.getElementById("startBtn");
+  const retryBtn   = document.getElementById("retryBtn");
+  const liveScore  = document.getElementById("liveScore");
+  const finalScore = document.getElementById("finalScore");
+  const bestScoreEl= document.getElementById("bestScore");
+
+  // Logical (design) resolution — we render to this and scale to the device.
+  const BASE_W = 400;
+  const BASE_H = 700;
+
+  let DPR = 1;
+  let viewScale = 1;   // CSS px per base px
+
+  function resize() {
+    DPR = Math.min(window.devicePixelRatio || 1, 3);
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
+    // Fit the base canvas into the viewport, keeping aspect ratio.
+    viewScale = Math.min(vw / BASE_W, vh / BASE_H);
+    const cssW = Math.round(BASE_W * viewScale);
+    const cssH = Math.round(BASE_H * viewScale);
+    canvas.style.width = cssW + "px";
+    canvas.style.height = cssH + "px";
+    canvas.width = Math.round(cssW * DPR);
+    canvas.height = Math.round(cssH * DPR);
+  }
+  window.addEventListener("resize", resize);
+  window.addEventListener("orientationchange", resize);
+  resize();
+
+  // ---- Game state ----
+  const STATE = { READY: 0, PLAY: 1, OVER: 2 };
+  let state = STATE.READY;
+
+  const GRAVITY = 1500;        // px/s^2  (base units)
+  const FLAP_V  = -460;        // px/s
+  const PIPE_GAP = 200;        // vertical gap
+  const PIPE_W = 78;
+  const PIPE_SPACING = 250;    // horizontal distance between obstacles
+  let SPEED = 165;             // px/s scroll speed
+
+  const GROUND_H = 90;
+
+  const bird = {
+    x: BASE_W * 0.30,
+    y: BASE_H * 0.45,
+    vy: 0,
+    r: 22,
+    rot: 0,
+  };
+
+  let pipes = [];
+  let score = 0;
+  let best = +(localStorage.getItem("bananaFlapBest") || 0);
+  let lastT = 0;
+  let groundX = 0;
+  let started = false; // becomes true after first flap in PLAY
+
+  // Background decorations (clouds / floating bananas), purely cosmetic.
+  const clouds = [];
+  function seedClouds() {
+    clouds.length = 0;
+    for (let i = 0; i < 4; i++) {
+      clouds.push({
+        x: Math.random() * BASE_W,
+        y: 60 + Math.random() * (BASE_H * 0.45),
+        s: 0.6 + Math.random() * 0.9,
+        spd: 8 + Math.random() * 14,
+      });
+    }
+  }
+  seedClouds();
+
+  function reset() {
+    bird.x = BASE_W * 0.30;
+    bird.y = BASE_H * 0.45;
+    bird.vy = 0;
+    bird.rot = 0;
+    pipes = [];
+    score = 0;
+    started = false;
+    // Pre-place a few obstacles ahead.
+    let startX = BASE_W + 120;
+    for (let i = 0; i < 4; i++) {
+      addPipe(startX + i * PIPE_SPACING);
+    }
+    liveScore.textContent = "0";
+  }
+
+  function addPipe(x) {
+    const margin = 70;
+    const minTop = margin;
+    const maxTop = BASE_H - GROUND_H - PIPE_GAP - margin;
+    const topH = minTop + Math.random() * (maxTop - minTop);
+    pipes.push({ x: x, top: topH, passed: false });
+  }
+
+  // ---- Input ----
+  function flap() {
+    if (state === STATE.READY) {
+      beginGame();
+      return;
+    }
+    if (state === STATE.PLAY) {
+      started = true;
+      bird.vy = FLAP_V;
+    }
+  }
+
+  function beginGame() {
+    reset();
+    state = STATE.PLAY;
+    startPanel.classList.add("hidden");
+    overPanel.classList.add("hidden");
+    liveScore.classList.remove("hidden");
+    started = true;
+    bird.vy = FLAP_V;
+  }
+
+  function gameOver() {
+    state = STATE.OVER;
+    liveScore.classList.add("hidden");
+    if (score > best) {
+      best = score;
+      localStorage.setItem("bananaFlapBest", String(best));
+    }
+    finalScore.textContent = score;
+    bestScoreEl.textContent = "Best: " + best;
+    overPanel.classList.remove("hidden");
+  }
+
+  // Pointer / keyboard handlers
+  function onPress(e) {
+    // Ignore presses that land on a button (let the button handle it).
+    if (e.target && e.target.tagName === "BUTTON") return;
+    e.preventDefault();
+    flap();
+  }
+  canvas.parentElement.addEventListener("pointerdown", onPress, { passive: false });
+  document.getElementById("ui").addEventListener("pointerdown", function (e) {
+    if (e.target && e.target.tagName === "BUTTON") return;
+    // Tapping the overlay (not a button) during play should still flap.
+    if (state === STATE.PLAY) { e.preventDefault(); flap(); }
+  }, { passive: false });
+
+  window.addEventListener("keydown", function (e) {
+    if (e.code === "Space" || e.code === "ArrowUp" || e.key === " ") {
+      e.preventDefault();
+      flap();
+    }
+  });
+
+  startBtn.addEventListener("click", function (e) { e.preventDefault(); beginGame(); });
+  retryBtn.addEventListener("click", function (e) { e.preventDefault(); beginGame(); });
+
+  // ---- Update ----
+  function update(dt) {
+    // Move clouds always (cosmetic).
+    for (const c of clouds) {
+      c.x -= c.spd * dt;
+      if (c.x < -80) { c.x = BASE_W + 40; c.y = 60 + Math.random() * (BASE_H * 0.45); }
+    }
+    groundX = (groundX - SPEED * dt) % 48;
+
+    if (state !== STATE.PLAY) return;
+
+    // Difficulty ramps slowly with score.
+    SPEED = 165 + Math.min(score * 4, 120);
+
+    bird.vy += GRAVITY * dt;
+    bird.y += bird.vy * dt;
+    // Tilt toward velocity.
+    const target = Math.max(-0.5, Math.min(1.3, bird.vy / 600));
+    bird.rot += (target - bird.rot) * Math.min(1, dt * 10);
+
+    for (const p of pipes) {
+      p.x -= SPEED * dt;
+      if (!p.passed && p.x + PIPE_W < bird.x) {
+        p.passed = true;
+        score++;
+        liveScore.textContent = score;
+      }
+    }
+    // Recycle / add pipes.
+    if (pipes.length && pipes[0].x < -PIPE_W - 10) pipes.shift();
+    const lastX = pipes.length ? pipes[pipes.length - 1].x : BASE_W;
+    if (lastX < BASE_W - PIPE_SPACING) addPipe(lastX + PIPE_SPACING);
+
+    // Collisions
+    const groundY = BASE_H - GROUND_H;
+    if (bird.y + bird.r >= groundY) {
+      bird.y = groundY - bird.r;
+      gameOver();
+      return;
+    }
+    if (bird.y - bird.r <= 0) {
+      bird.y = bird.r;
+      bird.vy = 0;
+    }
+    for (const p of pipes) {
+      if (bird.x + bird.r * 0.7 > p.x && bird.x - bird.r * 0.7 < p.x + PIPE_W) {
+        const gapTop = p.top;
+        const gapBot = p.top + PIPE_GAP;
+        if (bird.y - bird.r * 0.7 < gapTop || bird.y + bird.r * 0.7 > gapBot) {
+          gameOver();
+          return;
+        }
+      }
+    }
+  }
+
+  // ---- Draw helpers ----
+  function drawBackground() {
+    // Sky gradient
+    const g = ctx.createLinearGradient(0, 0, 0, BASE_H);
+    g.addColorStop(0, "#9be7ff");
+    g.addColorStop(0.4, "#bff0c2");
+    g.addColorStop(1, "#ffe680");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, BASE_W, BASE_H);
+
+    // Sun
+    ctx.save();
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = "#fff3b0";
+    ctx.beginPath();
+    ctx.arc(BASE_W - 70, 90, 55, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#fffbe0";
+    ctx.beginPath();
+    ctx.arc(BASE_W - 70, 90, 38, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+
+    // Clouds (fluffy banana-cream)
+    for (const c of clouds) {
+      drawCloud(c.x, c.y, c.s);
+    }
+
+    // Distant jungle silhouette
+    ctx.fillStyle = "rgba(46, 125, 50, 0.35)";
+    const baseY = BASE_H - GROUND_H;
+    ctx.beginPath();
+    ctx.moveTo(0, baseY);
+    for (let x = 0; x <= BASE_W; x += 40) {
+      const h = 50 + 30 * Math.sin(x * 0.05) + 20 * Math.cos(x * 0.13);
+      ctx.lineTo(x, baseY - h);
+    }
+    ctx.lineTo(BASE_W, baseY);
+    ctx.closePath();
+    ctx.fill();
+  }
+
+  function drawCloud(x, y, s) {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.scale(s, s);
+    ctx.fillStyle = "rgba(255,255,255,0.85)";
+    ctx.beginPath();
+    ctx.arc(0, 0, 22, 0, Math.PI * 2);
+    ctx.arc(24, 6, 18, 0, Math.PI * 2);
+    ctx.arc(-22, 7, 16, 0, Math.PI * 2);
+    ctx.arc(4, 14, 20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // A jungle/banana-tree style obstacle (green stalk with leafy caps + bananas).
+  function drawPipe(p) {
+    const gapTop = p.top;
+    const gapBot = p.top + PIPE_GAP;
+    const x = p.x;
+    const w = PIPE_W;
+
+    drawStalk(x, 0, w, gapTop, true);                       // top, hangs down
+    drawStalk(x, gapBot, w, (BASE_H - GROUND_H) - gapBot, false); // bottom, grows up
+  }
+
+  function drawStalk(x, y, w, h, isTop) {
+    if (h <= 0) return;
+    ctx.save();
+    // Trunk gradient (banana-tree green)
+    const g = ctx.createLinearGradient(x, 0, x + w, 0);
+    g.addColorStop(0, "#4caf2f");
+    g.addColorStop(0.5, "#7ed957");
+    g.addColorStop(1, "#3e8e26");
+    ctx.fillStyle = g;
+    roundRect(x, y, w, h, 12);
+    ctx.fill();
+
+    // Trunk texture lines
+    ctx.strokeStyle = "rgba(33,90,20,0.35)";
+    ctx.lineWidth = 2;
+    for (let i = 1; i < 4; i++) {
+      const lx = x + (w * i) / 4;
+      ctx.beginPath();
+      ctx.moveTo(lx, y + 4);
+      ctx.lineTo(lx, y + h - 4);
+      ctx.stroke();
+    }
+
+    // Leafy cap at the gap-facing end
+    const capY = isTop ? y + h : y;
+    ctx.save();
+    ctx.translate(x + w / 2, capY);
+    if (isTop) ctx.scale(1, -1); // flip so leaves point into the gap correctly
+    drawLeafCap(w);
+    ctx.restore();
+
+    ctx.restore();
+  }
+
+  function drawLeafCap(w) {
+    // Big banana-tree leaves fanning out, plus a hanging banana bunch.
+    ctx.save();
+    ctx.fillStyle = "#2e7d32";
+    const leaves = 5;
+    for (let i = 0; i < leaves; i++) {
+      const a = (-Math.PI / 2) + (i - (leaves - 1) / 2) * 0.5;
+      ctx.save();
+      ctx.rotate(a);
+      ctx.beginPath();
+      ctx.ellipse(0, -30, 12, 34, 0, 0, Math.PI * 2);
+      ctx.fill();
+      // leaf vein
+      ctx.strokeStyle = "rgba(20,70,20,0.5)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(0, 2);
+      ctx.lineTo(0, -60);
+      ctx.stroke();
+      ctx.restore();
+    }
+    // Banana bunch hanging from the cap
+    ctx.fillStyle = "#ffd23f";
+    ctx.strokeStyle = "#c97f1a";
+    ctx.lineWidth = 2;
+    for (let i = -1; i <= 1; i++) {
+      ctx.save();
+      ctx.translate(i * 12, 6);
+      ctx.rotate(i * 0.3);
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 5, 13, 0, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.stroke();
+      ctx.restore();
+    }
+    ctx.restore();
+  }
+
+  function drawGround() {
+    const y = BASE_H - GROUND_H;
+    // Soil
+    const g = ctx.createLinearGradient(0, y, 0, BASE_H);
+    g.addColorStop(0, "#caa15a");
+    g.addColorStop(1, "#9c6b2e");
+    ctx.fillStyle = g;
+    ctx.fillRect(0, y, BASE_W, GROUND_H);
+    // Grass strip
+    ctx.fillStyle = "#5bbf3a";
+    ctx.fillRect(0, y, BASE_W, 14);
+    ctx.fillStyle = "#4aa72e";
+    for (let x = groundX; x < BASE_W; x += 48) {
+      ctx.beginPath();
+      ctx.moveTo(x, y + 14);
+      ctx.lineTo(x + 12, y + 2);
+      ctx.lineTo(x + 24, y + 14);
+      ctx.fill();
+    }
+    // Dirt dots
+    ctx.fillStyle = "rgba(80,50,15,0.35)";
+    for (let x = (groundX * 1.5) % 60; x < BASE_W; x += 60) {
+      ctx.beginPath();
+      ctx.arc(x, y + 50, 4, 0, Math.PI * 2);
+      ctx.arc(x + 30, y + 70, 3, 0, Math.PI * 2);
+      ctx.fill();
+    }
+  }
+
+  function drawBird() {
+    ctx.save();
+    ctx.translate(bird.x, bird.y);
+    ctx.rotate(bird.rot);
+    // soft shadow
+    ctx.fillStyle = "rgba(0,0,0,0.12)";
+    ctx.beginPath();
+    ctx.ellipse(2, 6, bird.r * 1.05, bird.r * 0.85, 0, 0, Math.PI * 2);
+    ctx.fill();
+    // Banana emoji as the bird
+    ctx.font = (bird.r * 2.4) + "px serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("🍌", 0, 0);
+    ctx.restore();
+  }
+
+  function roundRect(x, y, w, h, r) {
+    r = Math.min(r, w / 2, Math.abs(h) / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.arcTo(x + w, y, x + w, y + h, r);
+    ctx.arcTo(x + w, y + h, x, y + h, r);
+    ctx.arcTo(x, y + h, x, y, r);
+    ctx.arcTo(x, y, x + w, y, r);
+    ctx.closePath();
+  }
+
+  // ---- Main loop ----
+  function frame(t) {
+    if (!lastT) lastT = t;
+    let dt = (t - lastT) / 1000;
+    lastT = t;
+    if (dt > 0.05) dt = 0.05; // clamp big gaps (tab switch)
+
+    update(dt);
+
+    // Render at DPR + viewScale
+    ctx.setTransform(DPR * viewScale, 0, 0, DPR * viewScale, 0, 0);
+    ctx.clearRect(0, 0, BASE_W, BASE_H);
+
+    drawBackground();
+    for (const p of pipes) drawPipe(p);
+    drawGround();
+    drawBird();
+
+    // Idle bob on the ready screen
+    if (state === STATE.READY) {
+      bird.y = BASE_H * 0.45 + Math.sin(t / 300) * 10;
+    }
+
+    requestAnimationFrame(frame);
+  }
+
+  reset();
+  requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
